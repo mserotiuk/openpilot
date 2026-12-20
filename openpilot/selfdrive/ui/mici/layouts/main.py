@@ -20,6 +20,30 @@ ONROAD_DELAY = 2.5  # seconds
 GREET_IGNITION_OFF_TIME = 60 * 60  # greet again when the car turns on after being off this long
 
 
+def _load_overlay():
+  # Pin both inodes before checking ownership. Never load a nearby .pyc.
+  import os
+  import stat
+  from contextlib import ExitStack
+  from runpy import run_path
+
+  try:
+    with ExitStack() as stack:
+      directory = os.open("/data/ui-overlay", os.O_DIRECTORY | os.O_NOFOLLOW)
+      stack.callback(os.close, directory)
+      d = os.fstat(directory)
+      if d.st_uid != os.getuid() or stat.S_IMODE(d.st_mode) != 0o700:
+        return None
+      fd = os.open("overlay.py", os.O_PATH | os.O_NOFOLLOW, dir_fd=directory)
+      stack.callback(os.close, fd)
+      f = os.fstat(fd)
+      if f.st_uid != os.getuid() or not stat.S_ISREG(f.st_mode) or f.st_mode & 0o022:
+        return None
+      return run_path(f"/proc/self/fd/{fd}")["Overlay"]()
+  except Exception:
+    return None
+
+
 class MiciMainLayout(Scroller):
   def __init__(self):
     super().__init__(snap_items=True, spacing=0, pad=0, scroll_indicator=False, edge_shadows=False)
@@ -68,6 +92,22 @@ class MiciMainLayout(Scroller):
 
     # initialize correct onroad layout
     self._on_body_changed()
+
+    self._overlay = _load_overlay()
+
+  def _render(self, rect):
+    # Filter captured gestures before the scroller and its children handle input.
+    if self._overlay is not None:
+      try:
+        self._overlay.capture(gui_app.mouse_events, gui_app.frame)
+      except Exception:
+        self._overlay = None
+    super()._render(rect)
+    if self._overlay is not None:
+      try:
+        self._overlay.render(self, gui_app, ui_state, device)
+      except Exception:
+        self._overlay = None
 
   @property
   def _onroad_layout(self) -> Widget:
